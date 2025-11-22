@@ -1,19 +1,7 @@
 {
-  "name": "node-express-web",
+  "name": "contact-x-backend",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
-  "scripts": {
-    "dev": "nodemon index.js",
-    "start": "node index.js"
-  },
-  "author": "",
-  "license": "ISC",
   "dependencies": {
-    "ejs": "^3.1.9",
-    "express": "^4.21.2"
-  },
-  "devDependencies": {
-    "nodemon": "^3.0.1"
+    "@google/generative-ai": "^0.1.1"
   }
 }
