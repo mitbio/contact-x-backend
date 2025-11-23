@@ -1,10 +1,7 @@
-const { GoogleGenerativeAI } = require("@google/generative-ai");
+import { GoogleGenerativeAI } from "@google/generative-ai";
 
-// Initialize Gemini with the secure key from Vercel
-const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
-
-module.exports = async (req, res) => {
-  // --- 1. CORS Setup (Allows your website to talk to this) ---
+export default async function handler(req, res) {
+  // 1. CORS Headers (Keep the door open)
   res.setHeader('Access-Control-Allow-Credentials', true);
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,PATCH,DELETE,POST,PUT');
@@ -13,54 +10,73 @@ module.exports = async (req, res) => {
     'X-CSRF-Token, X-Requested-With, Accept, Accept-Version, Content-Length, Content-MD5, Content-Type, Date, X-Api-Version'
   );
 
-  if (req.method === 'OPTIONS') {
-    res.status(200).end();
-    return;
-  }
+  if (req.method === 'OPTIONS') return res.status(200).end();
 
-  if (req.method !== 'POST') {
-    return res.status(405).json({ error: 'Method Not Allowed' });
-  }
-//ir
   try {
     const { email, problem } = req.body;
+    if (!problem) return res.status(400).json({ error: "No problem provided" });
 
-    if (!problem) {
-      return res.status(400).json({ error: "Problem description is required." });
-    }
+    console.log(`Processing lead: ${email}`);
 
-    // --- 2. Ask Gemini ---
-    const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
-    const prompt = `
-      You are an e-commerce automation expert. A client has this manual task: "${problem}".
-      Give 1 specific, technical automation idea (using n8n/Zapier) to solve it. 
-      Max 2 sentences. Start with "Here is your blueprint:"
-    `;
+    // --- DEFINING THE TASKS (BUT NOT RUNNING THEM YET) ---
+    
+    // Task A: The AI Generation
+    const aiTask = async () => {
+        const key = process.env.GEMINI_API_KEY;
+        if (!key) throw new Error("Gemini Key Missing");
+        
+        const genAI = new GoogleGenerativeAI(key.trim());
+        const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash" }); // Your working model
+        
+        const result = await model.generateContent(`
+            Act as an e-commerce automation architect.
+            Problem: "${problem}"
+            Provide 1 specific automation idea using n8n or Zapier. Max 2 sentences.
+        `);
+        return result.response.text();
+    };
 
-    const result = await model.generateContent(prompt);
-    const aiResponse = result.response.text();
+    // Task B: The WhatsApp Notification
+    const notificationTask = async (aiAnswer = "AI failed to generate answer") => {
+        if (!process.env.CALLMEBOT_API_KEY) return;
+        
+        const text = `🚀 *New Lead!* \n\n📧 ${email}\n🛑 ${problem}\n🤖 ${aiAnswer}`;
+        const url = `https://api.callmebot.com/whatsapp.php?phone=${process.env.PHONE_NUMBER}&text=${encodeURIComponent(text)}&apikey=${process.env.CALLMEBOT_API_KEY}`;
+        
+        await fetch(url);
+        return "Notification Sent";
+    };
 
-    // --- 3. Send to Your WhatsApp (CallMeBot) ---
+    // --- RUNNING THEM IN PARALLEL (The "Try-Catch" Magic) ---
+    
+    // We start AI first because we want the answer included in the notification if possible
+    let aiResponse = null;
+    let aiError = null;
+
     try {
-      const phone = process.env.PHONE_NUMBER; 
-      const apikey = process.env.CALLMEBOT_API_KEY;
-      
-      // Format the message neatly
-      const text = `🚀 *New Lead Alert!* \n\n📧 *Email:* ${email || "Not provided"}\n🛑 *Problem:* ${problem}\n\n🤖 *AI Proposed:* ${aiResponse}`;
-      
-      // Send it!
-      const url = `https://api.callmebot.com/whatsapp.php?phone=${phone}&text=${encodeURIComponent(text)}&apikey=${apikey}`;
-      await fetch(url);
-      console.log("WhatsApp notification sent.");
-    } catch (whatsappError) {
-      console.error("WhatsApp failed, but proceeding:", whatsappError);
+        aiResponse = await aiTask();
+    } catch (err) {
+        console.error("AI Failed:", err);
+        aiError = "I couldn't generate a specific idea right now, but I will email you personally!";
     }
 
-    // --- 4. Reply to User ---
-    return res.status(200).json({ aiResponse: aiResponse });
+    // Now we send the notification (regardless of whether AI worked)
+    // We don't "await" this properly so the user gets their response faster
+    notificationTask(aiResponse || "AI Generation Failed").catch(err => console.error("Notification Failed:", err));
+
+    // --- SENDING RESPONSE TO USER ---
+    
+    if (aiResponse) {
+        return res.status(200).json({ aiResponse });
+    } else {
+        // Even if AI failed, we return a "Success" 200 code so the frontend doesn't show an error red box
+        return res.status(200).json({ 
+            aiResponse: "We have received your request! Our AI is experiencing high traffic, but Mitchel has been notified and will send your custom plan manually." 
+        });
+    }
 
   } catch (error) {
-    console.error("Error:", error);
+    console.error("Critical Server Error:", error);
     return res.status(500).json({ error: "Internal Server Error" });
   }
-};
+}
